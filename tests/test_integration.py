@@ -412,3 +412,15 @@ async def test_newer_push_wins_over_read_response(hass, entry, peripheral, ble):
     await hass.async_block_till_done()
     assert hass.states.get(entity_id).attributes["current_position"] == 87
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_partial_push_keeps_poll_deadline(hass, entry, peripheral, ble):
+    entity_id = await setup(hass, entry)
+    peripheral.position = 70
+    with patch.object(hass.loop, "time", return_value=hass.loop.time() + 10):
+        peripheral.push(1, 55, siid=5)
+        await asyncio.sleep(0)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(entity_id).attributes["current_position"] == 70
+    await hass.config_entries.async_unload(entry.entry_id)

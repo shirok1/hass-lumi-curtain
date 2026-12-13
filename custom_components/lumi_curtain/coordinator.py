@@ -120,11 +120,7 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
     def _push(self, values: PropertyValues) -> None:
         if self._stopping:
             return
-        self._merge(values)
-        if self._ready:
-            self.async_set_updated_data(dict(self._values))
-
-    def _merge(self, values: PropertyValues) -> None:
+        was_moving = self.update_interval == MOVING_INTERVAL
         for key, value in values.items():
             if key in DEVICE_PROPERTIES and isinstance(value, str) and value:
                 self.device_properties[key] = value
@@ -143,9 +139,13 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
                     serial_number=metadata.get("serial_number", device.serial_number),
                     sw_version=metadata.get("sw_version", device.sw_version),
                 )
-        self.update_interval = (
-            MOVING_INTERVAL if self._values.get(STATUS) in (1, 2) else IDLE_INTERVAL
-        )
+        moving = self._values.get(STATUS) in (1, 2)
+        self.update_interval = MOVING_INTERVAL if moving else IDLE_INTERVAL
+        if self._ready:
+            self.data = self._values.copy()
+            if moving and not was_moving:
+                self._schedule_refresh()
+            self.async_update_listeners()
 
     @property
     def device_metadata(self) -> dict[str, str]:
@@ -346,8 +346,6 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
                 raise
             finally:
                 self._active_task = None
-        # Poll in two seconds until the first read establishes the actual state.
-        self.update_interval = MOVING_INTERVAL
         await self.async_request_refresh()
 
     async def async_shutdown(self) -> None:
