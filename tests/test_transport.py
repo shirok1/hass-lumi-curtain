@@ -13,7 +13,6 @@ from custom_components.lumi_curtain.protocol import (
     ProtocolError,
     UnsupportedMTUError,
     get_payload,
-    parse_properties,
     set_payload,
 )
 from custom_components.lumi_curtain.transport import (
@@ -44,10 +43,10 @@ async def test_login_control_and_notifications(peripheral, session, fragmented):
     peripheral.characteristics[WRITE].max_write_without_response_size = 12
     await session.login(LTMK)
     result = await session.request(2, get_payload(((2, 6), (2, 3))))
-    assert parse_properties(result) == {(2, 6): 50, (2, 3): 0}
+    assert result == {(2, 6): 50, (2, 3): 0}
     for piid, value in [(1, 1), (1, 2), (1, 0), (2, 40)]:
         result = await session.request(0, set_payload((2, piid), value))
-        assert parse_properties(result) == {(2, piid): 0}
+        assert result == {(2, piid): 0}
     peripheral.push(6, 80)
     await asyncio.sleep(0)
     session.on_properties.assert_called_with({(2, 6): 80})
@@ -158,7 +157,7 @@ async def test_same_tid_notification_does_not_complete_request(peripheral, sessi
     await asyncio.sleep(0)
     assert not task.done()
     peripheral.respond(peripheral.plaintexts[-1])
-    assert parse_properties(await task)[(2, 6)] == 50
+    assert (await task)[(2, 6)] == 50
 
 
 async def test_fragment_sequence_and_partial_timeout(peripheral, session):
@@ -322,7 +321,8 @@ async def test_encrypted_request_at_signed_counter_boundary(
 
     peripheral.client.write_gatt_char.side_effect = read_encrypted_parcel
     result = await session.request(0xF0)
-    assert decoded[0][4] == result[4] == 0xF0
+    assert decoded[0][4] == 0xF0
+    assert result == {}
     session.on_error.assert_not_called()
 
 
@@ -403,7 +403,7 @@ async def test_greeting_settles_before_secure_login(
     result = await session.request(
         2, get_payload(((2, 6), (2, 3), (5, 1), (5, 2), (3, 16), (3, 11)))
     )
-    assert parse_properties(result)[(2, 6)] == 50
+    assert result[(2, 6)] == 50
     assert session._capacity(WRITE) == 244
     fresh_session = Session(peripheral.client, Mock(), Mock())
     assert fresh_session._capacity(WRITE) == reported_capacity

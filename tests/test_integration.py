@@ -356,7 +356,7 @@ async def test_missing_command_ack_and_disconnect_failure(hass, entry, periphera
         patch.object(
             entry.runtime_data._session,
             "request",
-            return_value=bytes.fromhex("0b20010001010202000000"),
+            return_value={(2, 2): 0},
         ),
         pytest.raises(HomeAssistantError),
     ):
@@ -423,4 +423,25 @@ async def test_partial_push_keeps_poll_deadline(hass, entry, peripheral, ble):
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(entity_id).attributes["current_position"] == 70
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_disconnect_after_last_response(hass, entry, peripheral, ble):
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+    respond = peripheral.respond
+    reads = 0
+
+    def drop_after_reply(request):
+        nonlocal reads
+        respond(request)
+        reads += 1
+        if reads == 2:
+            peripheral.client.is_connected = False
+            coordinator._disconnected(peripheral.client)
+
+    peripheral.respond = drop_after_reply
+    await coordinator.async_refresh()
+    assert ble[1].await_count == 2
+    assert coordinator.last_update_success and coordinator._session.is_ready
     await hass.config_entries.async_unload(entry.entry_id)

@@ -23,6 +23,7 @@ from .protocol import (
     UnsupportedMTUError,
     frame,
     header,
+    parse_action_result,
     parse_event,
     parse_properties,
 )
@@ -90,7 +91,7 @@ class Session:
             )
         }
         self._reader: asyncio.Task[None] | None = None
-        self._pending: tuple[int, int, asyncio.Future[bytes]] | None = None
+        self._pending: tuple[int, int, asyncio.Future[PropertyValues]] | None = None
         self._error: Exception | None = None
         self._lock = asyncio.Lock()
         self._closed = False
@@ -98,7 +99,12 @@ class Session:
     @property
     def is_ready(self) -> bool:
         """Whether this authenticated connection can still serve requests."""
-        return bool(self._keys) and self._error is None and not self._closed
+        return (
+            self._reader is not None
+            and not self._reader.done()
+            and self._error is None
+            and self.client.is_connected
+        )
 
     @property
     def needs_rekey(self) -> bool:
@@ -136,10 +142,10 @@ class Session:
         except asyncio.QueueFull:
             self.fail(ProtocolError("BLE notification queue overflow"))
 
-    async def _recv(self, uuid: str) -> bytes:
+    async def _recv(self, uuid: str, *, idle: bool = False) -> bytes:
         if self._error:
             raise self._error
-        async with asyncio.timeout(TIMEOUT):
+        async with asyncio.timeout(None if idle else TIMEOUT):
             value = await self._queues[uuid].get()
         if isinstance(value, Exception):
             raise value
@@ -290,7 +296,7 @@ class Session:
     async def _read_notifications(self) -> None:
         try:
             while True:
-                packet = await self._recv_idle_notification()
+                packet = await self._recv(NOTIFY, idle=True)
                 async with asyncio.timeout(TIMEOUT):
                     if len(packet) >= 6 and packet[:4] == bytes.fromhex("00000200"):
                         counter = int.from_bytes(packet[4:6], "little")
@@ -331,12 +337,14 @@ class Session:
                         if self.on_event is not None:
                             self.on_event(event)
                     elif pending and (tid, opcode) == pending[:2]:
+                        values = parse_properties(plaintext) if opcode in (1, 3) else {}
                         if opcode == 3:
-                            # Merge reports in wire order, before a newer push
-                            # can arrive while the request waiter is waking up.
-                            self.on_properties(parse_properties(plaintext))
+                            # Publish reads in wire order, before the waiter wakes.
+                            self.on_properties(values)
+                        elif opcode == 6:
+                            parse_action_result(plaintext)
                         if not pending[2].done():
-                            pending[2].set_result(plaintext)
+                            pending[2].set_result(values)
                     elif opcode == 4:
                         self.on_properties(parse_properties(plaintext))
         except (ProtocolError, BleakError, TimeoutError, InvalidTag) as err:
@@ -346,14 +354,7 @@ class Session:
                 else err
             )
 
-    async def _recv_idle_notification(self) -> bytes:
-        """An idle connection need not produce unsolicited notifications."""
-        value = await self._queues[NOTIFY].get()
-        if isinstance(value, Exception):
-            raise value
-        return value
-
-    async def request(self, opcode: int, payload: bytes = b"") -> bytes:
+    async def request(self, opcode: int, payload: bytes = b"") -> PropertyValues:
         """Match both TID and opcode; never retry an ambiguous motor command."""
         async with self._lock:
             if self._closed:
@@ -370,7 +371,9 @@ class Session:
                 frame(self._tid, opcode, payload),
                 None,
             )
-            future: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+            future: asyncio.Future[PropertyValues] = (
+                asyncio.get_running_loop().create_future()
+            )
             self._pending = (self._tid, 0xF0 if opcode == 0xF0 else opcode + 1, future)
             try:
                 async with asyncio.timeout(TIMEOUT):

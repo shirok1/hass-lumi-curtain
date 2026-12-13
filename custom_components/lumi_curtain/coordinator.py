@@ -6,6 +6,7 @@ from asyncio import sleep
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import timedelta
+from itertools import batched
 
 import bleak_retry_connector
 from bleak import BleakClient
@@ -28,8 +29,6 @@ from .protocol import (
     UnsupportedMTUError,
     action_payload,
     get_payload,
-    parse_action_result,
-    parse_properties,
     set_payload,
 )
 from .spec import (
@@ -72,7 +71,6 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
         )
         self.address = address
         self._ltmk = bytes.fromhex(ltmk)
-        self._client: BleakClient | None = None
         self._session: Session | None = None
         self._lock = asyncio.Lock()
         self._active_task: asyncio.Task | None = None
@@ -81,7 +79,6 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
         self._reconnect_after = 0.0
         self._values: Properties = {}
         self.device_properties: dict[tuple[int, int], str] = {}
-        self._metadata_read = False
         self._event_listeners: set[Callable[[Event], None]] = set()
 
     @callback
@@ -94,8 +91,6 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
 
     @callback
     def _event_received(self, event: Event) -> None:
-        if self._stopping:
-            return
         for listener in tuple(self._event_listeners):
             listener(event)
 
@@ -105,10 +100,9 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
 
     @callback
     def _handle_disconnect(self, client: BleakClient) -> None:
-        if client is self._client:
+        if (session := self._session) and client is session.client:
             self._reconnect_after = self.hass.loop.time() + AUTH_COOLDOWN
-            if self._session:
-                self._session.fail(BleakError("Curtain disconnected"))
+            session.fail(BleakError("Curtain disconnected"))
 
     @callback
     def _session_error(self, error: Exception) -> None:
@@ -163,14 +157,8 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
     async def _connect(self) -> Session:
         if self._stopping:
             raise ProtocolError("Integration is unloading")
-        if (
-            self._session
-            and self._session.is_ready
-            and self._client
-            and self._client.is_connected
-            and not self._session.needs_rekey
-        ):
-            return self._session
+        if (session := self._session) and session.is_ready and not session.needs_rekey:
+            return session
         async with asyncio.timeout(CONNECT_BUDGET):
             for attempt in range(3):
                 if self._stopping:
@@ -195,7 +183,7 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
                                 )
                             )
                             device = advertisement.device
-                        self._client = await establish_connection(
+                        client = await establish_connection(
                             bleak_retry_connector.BleakClientWithServiceCache,
                             device,
                             self.address,
@@ -209,24 +197,21 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
                             ),
                         )
                     self._session = Session(
-                        self._client,
+                        client,
                         self._push,
                         self._session_error,
                         self._event_received,
                     )
-                    await self._session.login(self._ltmk)
                     self._values = {}
-                    self._metadata_read = False
+                    await self._session.login(self._ltmk)
                     return self._session
                 except AuthenticationError, UnsupportedMTUError:
                     raise
                 except ProtocolError, BleakError, TimeoutError:
-                    had_client = self._client is not None
-                    await self._disconnect()
                     if attempt == 2 or self._stopping:
                         raise
-                    if not had_client:
-                        delay = RETRY_DELAYS[attempt % 2]
+                    if not self._session:
+                        delay = RETRY_DELAYS[attempt]
                         _LOGGER.debug(
                             "Connection setup failed; retrying after %s s", delay
                         )
@@ -235,23 +220,32 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
 
     async def _disconnect(self) -> None:
         self._ready = False
-        # Keep ownership until teardown finishes so cancellation can retry cleanup.
-        session = self._session
-        client = self._client
-        was_connected = client is not None and client.is_connected
-        if session:
-            # Intentional teardown must not publish an availability error.
-            session.on_error = lambda _error: None
-            await session.close()
-            self._session = None
-        if client:
-            try:
-                await client.disconnect()
-            except BleakError:
-                _LOGGER.debug("BLE disconnect failed", exc_info=True)
-            if was_connected:
-                self._reconnect_after = self.hass.loop.time() + AUTH_COOLDOWN
-            self._client = None
+        if not (session := self._session):
+            return
+        # Keep the session until disconnect finishes so cancellation can retry.
+        was_connected = session.client.is_connected
+        session.on_error = lambda _error: None
+        await session.close()
+        try:
+            await session.client.disconnect()
+        except BleakError:
+            _LOGGER.debug("BLE disconnect failed", exc_info=True)
+        if was_connected:
+            self._reconnect_after = self.hass.loop.time() + AUTH_COOLDOWN
+        self._session = None
+
+    async def _read_state(self, session: Session) -> None:
+        """Validate this poll's replies independently of cached push updates."""
+        requested = (
+            READ_PROPERTIES if self._ready else READ_PROPERTIES + DEVICE_PROPERTIES
+        )
+        values: PropertyValues = {}
+        for batch in batched(requested, 6, strict=False):
+            values.update(await session.request(2, get_payload(batch)))
+        if not session.is_ready:
+            raise BleakError("Curtain disconnected during refresh")
+        if any(values.get(key) not in READ_RANGES[key] for key in STATE_PROPERTIES):
+            raise ProtocolError("Missing or invalid curtain state")
 
     async def _async_update_data(self) -> Properties:
         async with self._lock:
@@ -261,22 +255,7 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
                     for attempt in range(2):
                         session = await self._connect()
                         try:
-                            requested = READ_PROPERTIES + (
-                                () if self._metadata_read else DEVICE_PROPERTIES
-                            )
-                            values: PropertyValues = {}
-                            for offset in range(0, len(requested), 6):
-                                response = await session.request(
-                                    2, get_payload(requested[offset : offset + 6])
-                                )
-                                values.update(parse_properties(response))
-                            if not all(key in values for key in STATE_PROPERTIES):
-                                raise ProtocolError("Missing curtain state properties")
-                            if any(
-                                values[key] not in READ_RANGES[key]
-                                for key in STATE_PROPERTIES
-                            ):
-                                raise ProtocolError("Invalid curtain state")
+                            await self._read_state(session)
                         except AuthenticationError, UnsupportedMTUError:
                             raise
                         except ProtocolError, BleakError, TimeoutError:
@@ -285,7 +264,6 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
                             await self._disconnect()
                             continue
                         self._ready = True
-                        self._metadata_read = True
                         return dict(self._values)
                 raise ProtocolError("State read attempts exhausted")
             except AuthenticationError as err:
@@ -325,9 +303,7 @@ class CurtainCoordinator(DataUpdateCoordinator[Properties]):
             try:
                 session = await self._connect()
                 response = await session.request(opcode, payload)
-                if opcode == 5:
-                    parse_action_result(response)
-                elif key not in parse_properties(response):
+                if key is not None and key not in response:
                     raise ProtocolError("Missing command acknowledgement")
             except AuthenticationError as err:
                 self._session_error(err)

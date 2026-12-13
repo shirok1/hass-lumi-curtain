@@ -210,7 +210,6 @@ async def test_disable_during_teardown_releases_connection(
             await task
         assert not client.is_connected
         assert session._keys == b""
-        assert coordinator._client is None
         assert coordinator._session is None
         assert ble[1].await_count == 1
         assert not peripheral.commands
