@@ -361,7 +361,7 @@ class Session:
                 raise ProtocolError("Session closed")
             if self._error:
                 raise self._error
-            if self.tx_counter > 0xFFFF:
+            if self.needs_rekey:
                 raise ProtocolError("Session counter exhausted")
             self._tid = self._tid % 65535 + 1
             counter = self.tx_counter

@@ -445,3 +445,16 @@ async def test_disconnect_after_last_response(hass, entry, peripheral, ble):
     assert ble[1].await_count == 2
     assert coordinator.last_update_success and coordinator._session.is_ready
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_rekey_between_read_batches(hass, entry, peripheral, ble):
+    await setup(hass, entry)
+    coordinator = entry.runtime_data
+    old = coordinator._session
+    old.rx_counter = REKEY_AT - 2
+    peripheral.tx_counter = REKEY_AT - 1
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert coordinator._session is not old
+    assert coordinator._session.tx_counter == 4  # ping and all three fresh batches
+    await hass.config_entries.async_unload(entry.entry_id)
