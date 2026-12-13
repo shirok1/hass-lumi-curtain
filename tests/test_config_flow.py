@@ -1,14 +1,16 @@
 """Config flow tests authenticate against the simulated BLE peripheral."""
 
+import asyncio
 from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, UnknownFlow
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.translation import async_get_translations
 
 from custom_components.lumi_curtain.const import DOMAIN
+from custom_components.lumi_curtain.transport import Session
 
 from .conftest import ADDRESS, LTMK
 
@@ -36,7 +38,12 @@ async def manual_init(hass, *, context, data=None):
     return result
 
 
-async def test_user_setup(hass, peripheral, ble):
+@pytest.mark.parametrize("pending_discovery", [True, False])
+async def test_user_setup(hass, peripheral, ble, pending_discovery):
+    if pending_discovery:
+        await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "bluetooth"}, data=discovery()
+        )
     result = await manual_init(hass, context={"source": "user"})
     assert result["type"] == FlowResultType.FORM
     assert set(result["data_schema"].schema) == {"address", "ltmk"}
@@ -320,3 +327,48 @@ async def test_discovery_menu_uses_device_title(hass, language):
     assert "{address}" not in translations[f"{prefix}.description"]
     assert result["menu_options"] == ["cloud", "bluetooth_manual"]
     hass.config_entries.flow.async_abort(result["flow_id"])
+
+
+@pytest.mark.parametrize("phase", ["login", "close"])
+async def test_abort_during_reauth_keeps_saved_key(hass, entry, peripheral, ble, phase):
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, data={"address": ADDRESS, "ltmk": "11" * 32}
+    )
+    result = await manual_init(
+        hass, context={"source": "reauth", "entry_id": entry.entry_id}, data=entry.data
+    )
+    started, release = asyncio.Event(), asyncio.Event()
+    original = getattr(Session, phase)
+
+    async def pause(session, *args):
+        started.set()
+        await release.wait()
+        await original(session, *args)
+
+    flow_id = result["flow_id"]
+    with (
+        patch.object(Session, phase, pause),
+        patch.object(hass.config_entries, "async_schedule_reload") as reload,
+    ):
+        task = asyncio.create_task(
+            hass.config_entries.flow.async_configure(flow_id, {"ltmk": LTMK.hex()})
+        )
+        await started.wait()
+        hass.config_entries.flow.async_abort(flow_id)
+        release.set()
+        with pytest.raises(asyncio.CancelledError if phase == "login" else UnknownFlow):
+            await task
+        reload.assert_not_called()
+    assert entry.data["ltmk"] == "11" * 32
+    peripheral.client.disconnect.assert_awaited_once()
+
+
+async def test_user_setup_leaves_active_bluetooth_flow_alone(hass, ble):
+    active = await manual_init(hass, context={"source": "bluetooth"}, data=discovery())
+    result = await manual_init(
+        hass, context={"source": "user"}, data={"address": ADDRESS, "ltmk": LTMK.hex()}
+    )
+    assert result["reason"] == "already_in_progress"
+    ble[1].assert_not_awaited()
+    hass.config_entries.flow.async_abort(active["flow_id"])

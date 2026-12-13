@@ -154,7 +154,7 @@ async def test_cancel_pending_scan_releases_task_and_session(hass, cloud_api):
     cloud_api["wait_for_qr_scan"].side_effect = wait
     result = await start(hass)
     flow = hass.config_entries.flow._progress[result["flow_id"]]
-    task, session = flow._cloud_task, flow._cloud_session
+    task, session = flow.async_get_progress_task(), flow._cloud_session
     hass.config_entries.flow.async_abort(result["flow_id"])
     await hass.async_block_till_done()
     assert task.cancelled() and session.closed
@@ -203,7 +203,7 @@ async def test_abort_during_http_does_not_restart_flow(hass, cloud_api, stage):
     release.set()
     result = await request
     assert result["reason"] == "cloud_cancelled"
-    assert session.closed and flow._cloud_task is None
+    assert session.closed and flow.async_get_progress_task() is None
     assert flow._cloud_data == {}
 
 
@@ -353,3 +353,15 @@ async def test_network_retry_starts_fresh_session(hass, cloud_api, source):
     hass.config_entries.flow.async_abort(result["flow_id"])
     await hass.async_block_till_done()
     assert second_session.closed
+
+
+async def test_import_with_pending_discovery(hass, cloud_api, ble):
+    await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "bluetooth"}, data=discovery()
+    )
+    result = await finish_login(hass, await start(hass))
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"device": "mesh.new"}
+    )
+    assert result["step_id"] == "cloud_confirm"
+    hass.config_entries.flow.async_abort(result["flow_id"])
