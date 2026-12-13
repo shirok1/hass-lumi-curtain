@@ -121,7 +121,7 @@ class Session:
     def _notification(self, uuid: str, data: bytearray) -> None:
         if self._closed or self._error is not None:
             return
-        if uuid in (AUTH, WRITE) and bytes(data) in (READY, OK, ACK):
+        if uuid in (AUTH, WRITE) and (data.startswith(b"\x00\x00\x01") or data == ACK):
             uuid += ":control"
         if uuid in (AUTH, UPNP) and bytes(data) in (
             bytes.fromhex("e0000000"),
@@ -164,8 +164,9 @@ class Session:
         # in a separate queue so an early public key cannot be discarded here.
         with suppress(TimeoutError):
             async with asyncio.timeout(CONTROL_WAIT):
-                while await self._recv(uuid + ":control") != expected:
-                    pass
+                while (reply := await self._recv(uuid + ":control")) != expected:
+                    if reply not in (READY, OK, ACK):
+                        raise ProtocolError("Device rejected parcel transfer")
 
     def _capacity(self, uuid: str) -> int:
         char = self.client.services.get_characteristic(uuid)

@@ -441,3 +441,17 @@ async def test_unknown_capacity_needs_valid_large_greeting(
         c.args[0] == UPNP and c.args[1] == bytes.fromhex("50000000")
         for c in peripheral.client.write_gatt_char.await_args_list
     )
+
+
+@pytest.mark.parametrize("code", [2, 3, 4], ids=["busy", "timeout", "cancel"])
+async def test_negative_ack_stops_transfer(peripheral, session, code):
+    await session.login(LTMK)
+    peripheral.control = lambda uuid, value: peripheral.emit(
+        uuid, bytes([0, 0, 1, code])
+    )
+    with (
+        patch("custom_components.lumi_curtain.transport.CONTROL_WAIT", 0.01),
+        pytest.raises(ProtocolError),
+    ):
+        await session.request(0, set_payload((2, 1), 1))
+    assert not peripheral.commands
