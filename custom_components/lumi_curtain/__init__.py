@@ -43,38 +43,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: CurtainConfigEntry) -> b
     coordinator = CurtainCoordinator(
         hass, entry.data["address"], entry.data[CONF_LTMK], entry
     )
-    try:
-        device = dr.async_get(hass).async_get_device_by_identifier(
-            (DOMAIN, entry.data["address"]), entry.entry_id
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, entry.data["address"]), entry.entry_id
+    )
+    entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    expected_ids = {entry.unique_id} | {
+        f"{entry.unique_id}_{key}"
+        for key in (
+            *SENSOR_PROPERTIES,
+            BATTERY_CHARGING_KEY,
+            *SWITCH_PROPERTIES,
+            *BUTTON_KEYS,
+            *EVENT_TYPES,
         )
-        entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-        expected_ids = {entry.unique_id} | {
-            f"{entry.unique_id}_{key}"
-            for key in (
-                *SENSOR_PROPERTIES,
-                BATTERY_CHARGING_KEY,
-                *SWITCH_PROPERTIES,
-                *BUTTON_KEYS,
-                *EVENT_TYPES,
-            )
-        }
-        disabled_ids = {entity.unique_id for entity in entities if entity.disabled_by}
-        if (device and device.disabled_by) or (expected_ids <= disabled_ids):
-            coordinator.data = {}
-            await coordinator.async_shutdown()
-        else:
-            await coordinator.async_config_entry_first_refresh()
-        entry.runtime_data = coordinator
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    except BaseException:
+    }
+    disabled = {entity.unique_id: entity.disabled for entity in entities}
+    if (device and device.disabled_by) or all(
+        disabled.get(uid, entry.pref_disable_new_entities) for uid in expected_ids
+    ):
+        coordinator.data = {}
         await coordinator.async_shutdown()
-        raise
+    else:
+        await coordinator.async_config_entry_first_refresh()
+    entry.runtime_data = coordinator
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: CurtainConfigEntry) -> bool:
     """Release the active connection after the entities unload."""
-    if await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        await entry.runtime_data.async_shutdown()
-        return True
-    return False
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

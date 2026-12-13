@@ -219,3 +219,23 @@ async def test_disable_during_teardown_releases_connection(
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         await coordinator.async_shutdown()
+
+
+async def test_disabled_upgrade_does_not_connect(hass, entry, ble):
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, pref_disable_new_entities=True)
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "cover",
+        DOMAIN,
+        ADDRESS,
+        config_entry=entry,
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert all(
+        e.disabled for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+    )
+    ble[1].assert_not_awaited()
+    await hass.config_entries.async_unload(entry.entry_id)
