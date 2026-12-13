@@ -8,7 +8,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_register_platform_entity_service
 from homeassistant.helpers.typing import ConfigType
 
-from .const import CONF_LTMK, DEFAULT_NAME, DOMAIN
+from .const import BATTERY_CHARGING_KEY, CONF_LTMK, DEFAULT_NAME, DOMAIN
 from .coordinator import CurtainCoordinator
 from .spec import BUTTON_KEYS, EVENT_TYPES, SENSOR_PROPERTIES, SWITCH_PROPERTIES
 
@@ -16,6 +16,7 @@ type CurtainConfigEntry = ConfigEntry[CurtainCoordinator]
 PLATFORMS = [
     Platform.COVER,
     Platform.SENSOR,
+    Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.SWITCH,
     Platform.EVENT,
@@ -51,6 +52,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: CurtainConfigEntry) -> b
             f"{entry.unique_id}_{key}"
             for key in (
                 *SENSOR_PROPERTIES,
+                BATTERY_CHARGING_KEY,
                 *SWITCH_PROPERTIES,
                 *BUTTON_KEYS,
                 *EVENT_TYPES,

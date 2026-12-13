@@ -36,7 +36,7 @@ async def setup(hass, entry):
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert len(entities) == 14
+    assert len(entities) == 15
     return next(entity.entity_id for entity in entities if entity.domain == "cover")
 
 
@@ -124,7 +124,7 @@ async def test_brand_update_preserves_registry_names(hass, entry, ble, title):
         hass.states.get("cover.existing_curtain").attributes["friendly_name"]
         == "落地窗"
     )
-    assert len(er.async_entries_for_config_entry(entities, entry.entry_id)) == 14
+    assert len(er.async_entries_for_config_entry(entities, entry.entry_id)) == 15
     await hass.config_entries.async_unload(entry.entry_id)
 
 

@@ -19,7 +19,7 @@ from .conftest import ADDRESS
 from .test_integration import setup
 
 
-@pytest.mark.parametrize("domain", ["cover", "sensor", "event"])
+@pytest.mark.parametrize("domain", ["cover", "sensor", "binary_sensor", "event"])
 async def test_disable_one_entity_keeps_others_connected(
     hass, entry, peripheral, ble, domain
 ):
